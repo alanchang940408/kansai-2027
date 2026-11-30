@@ -3064,13 +3064,14 @@
 
   <!-- TRAVELER IDENTITY MODAL -->
   <div class="modal-backdrop" id="user-modal">
-    <div class="modal" style="max-width:400px;">
+    <div class="modal" style="max-width:420px;">
       <div class="modal-head">
         <h3>👤 設定你的旅伴暱稱</h3>
         <button class="close-btn" id="close-user-modal-btn">×</button>
       </div>
       <div class="modal-body">
-        <p style="margin:0 0 10px;font-size:13px;color:var(--ink-muted);">設定你的名字後，按「❤️ 我想去/想吃」或「➕ 新增」時大家就會看到是誰選的！</p>
+        <p style="margin:0 0 8px;font-size:13px;color:var(--ink-muted);">點上方名牌切換身分，或點「旅伴B / C / D」輸入真實名字儲存，就會**雲端同步更新給所有人看到**！</p>
+        <div id="user-modal-hint" style="font-size:11.5px;color:var(--ink-muted);margin-bottom:8px;"></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;" id="user-preset-chips">
           <button type="button" class="mini-chip" data-name="Alan">Alan</button>
           <button type="button" class="mini-chip" data-name="旅伴B">旅伴B</button>
@@ -3078,8 +3079,8 @@
           <button type="button" class="mini-chip" data-name="旅伴D">旅伴D</button>
         </div>
         <div class="form-field">
-          <label>或自訂名字（最多 16 字）：</label>
-          <input type="text" id="user-name-input" maxlength="16" placeholder="輸入你的名字或暱稱" />
+          <label>輸入你的名字或暱稱（最多 16 字）：</label>
+          <input type="text" id="user-name-input" maxlength="16" placeholder="輸入你的名字或點上方名牌" />
         </div>
       </div>
       <div class="modal-foot">
@@ -4618,19 +4619,81 @@
 
     // ==================== CLOUD SYNC & SHARED MULTI-USER STATE ====================
     const CLOUD_ROOM_URL = "https://api.restful-api.dev/objects/ff808181a09d98f701a1f32f2fcd52f0";
-    let currentUser = localStorage.getItem("kansai_2027_username") || "Alan";
+    const DEFAULT_MEMBERS = ["Alan", "旅伴B", "旅伴C", "旅伴D"];
+    const PLACEHOLDER_MEMBERS = new Set(["旅伴B", "旅伴C", "旅伴D"]);
+
+    function safeGetStorage(key) {
+      try { return localStorage.getItem(key); } catch { return null; }
+    }
+    function safeSetStorage(key, val) {
+      try { localStorage.setItem(key, String(val)); } catch {}
+    }
+    function normalizeMembers(arr) {
+      const base = Array.isArray(arr) ? arr.map(s => String(s || "").trim()).filter(Boolean) : [];
+      if (!base.length) return [...DEFAULT_MEMBERS];
+      const dedup = [];
+      base.forEach(n => { if (!dedup.includes(n)) dedup.push(n); });
+      return dedup;
+    }
+    function claimOrRenameMemberInState(st, newName, opts = {}) {
+      const cleanName = String(newName || "").trim();
+      if (!cleanName) return;
+      const list = normalizeMembers(st.members);
+      const { slotIdx = -1, prevName = "", explicit = false } = opts;
+      let renameFrom = null;
+      if (!list.includes(cleanName)) {
+        if (slotIdx >= 0 && slotIdx < list.length && PLACEHOLDER_MEMBERS.has(list[slotIdx])) {
+          renameFrom = list[slotIdx];
+          list[slotIdx] = cleanName;
+        } else if (slotIdx >= 0 && slotIdx < list.length && explicit && prevName && prevName !== "Alan" && list[slotIdx] === prevName) {
+          renameFrom = prevName;
+          list[slotIdx] = cleanName;
+        } else {
+          const phIdx = list.findIndex(m => PLACEHOLDER_MEMBERS.has(m));
+          if (phIdx >= 0) {
+            list[phIdx] = cleanName;
+          } else {
+            list.push(cleanName);
+          }
+        }
+      }
+      st.members = normalizeMembers(list);
+      if (renameFrom && renameFrom !== cleanName) {
+        if (st.votes && typeof st.votes === "object") {
+          Object.keys(st.votes).forEach(vid => {
+            if (!Array.isArray(st.votes[vid])) return;
+            const replaced = st.votes[vid].map(v => (v === renameFrom ? cleanName : v));
+            st.votes[vid] = Array.from(new Set(replaced));
+          });
+        }
+        if (Array.isArray(st.customSpots)) {
+          st.customSpots.forEach(s => { if (s && s.addedBy === renameFrom) s.addedBy = cleanName; });
+        }
+      }
+    }
+
+    let hasExplicitUser = Boolean((safeGetStorage("kansai_2027_username") || "").trim());
+    let currentUser = (safeGetStorage("kansai_2027_username") || "").trim() || "Alan";
     let cloudState = (() => {
       try {
-        const raw = JSON.parse(localStorage.getItem("kansai_2027_cloud_cache") || "null");
-        if (raw && typeof raw === "object") return { customSpots: raw.customSpots || [], deletedIds: raw.deletedIds || [], votes: raw.votes || {}, updatedAt: raw.updatedAt || 0 };
+        const raw = JSON.parse(safeGetStorage("kansai_2027_cloud_cache") || "null");
+        if (raw && typeof raw === "object") {
+          return {
+            customSpots: raw.customSpots || [],
+            deletedIds: raw.deletedIds || [],
+            votes: raw.votes || {},
+            members: normalizeMembers(raw.members),
+            updatedAt: raw.updatedAt || 0
+          };
+        }
       } catch {}
-      return { customSpots: [], deletedIds: [], votes: {}, updatedAt: 0 };
+      return { customSpots: [], deletedIds: [], votes: {}, members: [...DEFAULT_MEMBERS], updatedAt: 0 };
     })();
 
     // Migrate any old localStorage wishlist or ?wish=... into currentUser votes
     (function migrateLegacyWishlist() {
       try {
-        const oldWish = JSON.parse(localStorage.getItem("kansai_2027_wishlist") || "[]");
+        const oldWish = JSON.parse(safeGetStorage("kansai_2027_wishlist") || "[]");
         oldWish.forEach(w => {
           if (!cloudState.votes[w.id]) cloudState.votes[w.id] = [];
           if (!cloudState.votes[w.id].includes(currentUser)) cloudState.votes[w.id].push(currentUser);
@@ -4643,7 +4706,7 @@
             if (!cloudState.votes[id].includes(currentUser)) cloudState.votes[id].push(currentUser);
           });
         }
-        localStorage.setItem("kansai_2027_cloud_cache", JSON.stringify(cloudState));
+        safeSetStorage("kansai_2027_cloud_cache", JSON.stringify(cloudState));
       } catch {}
     })();
 
@@ -4691,7 +4754,7 @@
     }
 
     function saveWishlist() {
-      localStorage.setItem("kansai_2027_cloud_cache", JSON.stringify(cloudState));
+      safeSetStorage("kansai_2027_cloud_cache", JSON.stringify(cloudState));
       const totalVoted = Object.values(cloudState.votes || {}).filter(arr => Array.isArray(arr) && arr.length > 0).length;
       const wc = document.getElementById("wishlist-count");
       if (wc) wc.textContent = totalVoted;
@@ -6502,11 +6565,13 @@
       const incomingSpots = Array.isArray(remoteData.customSpots) ? remoteData.customSpots : [];
       const incomingDeleted = Array.isArray(remoteData.deletedIds) ? remoteData.deletedIds : [];
       const incomingVotes = (remoteData.votes && typeof remoteData.votes === "object") ? remoteData.votes : {};
+      const incomingMembers = normalizeMembers(remoteData.members);
 
       cloudState = {
         customSpots: incomingSpots,
         deletedIds: incomingDeleted,
         votes: incomingVotes,
+        members: incomingMembers,
         updatedAt: remoteData.updatedAt || Date.now()
       };
       rebuildMergedData();
@@ -6525,6 +6590,7 @@
       buildFoodMarkers(false);
       renderFoodDetail();
       if (typeof renderEventsTab === "function") renderEventsTab(false);
+      if (typeof renderUserPresetChips === "function") renderUserPresetChips();
       if (document.getElementById("wishlist-modal").classList.contains("open")) renderModal();
 
       if (preserveScroll) {
@@ -6542,7 +6608,8 @@
         const remote = json.data || {};
         if ((remote.updatedAt || 0) !== cloudState.updatedAt ||
             JSON.stringify(remote.customSpots || []) !== JSON.stringify(cloudState.customSpots) ||
-            JSON.stringify(remote.votes || {}) !== JSON.stringify(cloudState.votes)) {
+            JSON.stringify(remote.votes || {}) !== JSON.stringify(cloudState.votes) ||
+            JSON.stringify(normalizeMembers(remote.members)) !== JSON.stringify(normalizeMembers(cloudState.members))) {
           applyCloudPayload(remote);
         }
         setSyncStatus("", `☁️ 4人雲端已同步（新增 ${(cloudState.customSpots||[]).length} 筆）`);
@@ -6561,17 +6628,19 @@
         try {
           setSyncStatus("syncing", "🔄 正在寫入雲端...");
           const g = await fetch(CLOUD_ROOM_URL, { cache: "no-store" });
-          let latest = { customSpots: [], deletedIds: [], votes: {}, updatedAt: 0 };
+          let latest = { customSpots: [], deletedIds: [], votes: {}, members: [...DEFAULT_MEMBERS], updatedAt: 0 };
           if (g.ok) {
             const j = await g.json();
             if (j && j.data) latest = {
               customSpots: Array.isArray(j.data.customSpots) ? j.data.customSpots : [],
               deletedIds: Array.isArray(j.data.deletedIds) ? j.data.deletedIds : [],
               votes: (j.data.votes && typeof j.data.votes === "object") ? j.data.votes : {},
+              members: normalizeMembers(j.data.members),
               updatedAt: j.data.updatedAt || 0
             };
           }
           mutator(latest);
+          latest.members = normalizeMembers(latest.members);
           latest.updatedAt = Date.now();
           const p = await fetch(CLOUD_ROOM_URL, {
             method: "PUT",
@@ -6731,28 +6800,98 @@
 
     // Traveler Identity Modal
     const userModal = document.getElementById("user-modal");
+    let selectedMemberSlotIdx = -1;
     function updateUserBadge() {
       const el = document.getElementById("cur-user-name");
       if (el) el.textContent = currentUser;
       const authorEl = document.getElementById("add-author");
-      if (authorEl && !authorEl.value) authorEl.value = currentUser;
+      if (authorEl) authorEl.value = currentUser;
+    }
+    function renderUserPresetChips() {
+      const box = document.getElementById("user-preset-chips");
+      if (!box) return;
+      const members = normalizeMembers(cloudState.members);
+      box.innerHTML = members.map((name, idx) => {
+        const isPh = PLACEHOLDER_MEMBERS.has(name);
+        const isSel = selectedMemberSlotIdx >= 0 ? idx === selectedMemberSlotIdx : (hasExplicitUser && name === currentUser);
+        const baseStyle = (isPh && !isSel) ? "border:1px dashed rgba(17,17,17,0.32);background:#FAF9F6;" : "";
+        return `<button type="button" class="mini-chip ${isSel ? "active" : ""}" data-slot="${idx}" data-name="${escapeHtml(name)}" style="${baseStyle}">${escapeHtml(isPh ? `${name}（點此改名）` : name)}</button>`;
+      }).join("");
+      box.querySelectorAll(".mini-chip").forEach(chip => {
+        chip.addEventListener("click", () => {
+          const idx = parseInt(chip.dataset.slot, 10);
+          const name = chip.dataset.name || "";
+          selectedMemberSlotIdx = Number.isFinite(idx) ? idx : -1;
+          box.querySelectorAll(".mini-chip").forEach(b => b.classList.toggle("active", b === chip));
+          const inp = document.getElementById("user-name-input");
+          const hintEl = document.getElementById("user-modal-hint");
+          if (PLACEHOLDER_MEMBERS.has(name)) {
+            if (inp) {
+              inp.value = "";
+              inp.placeholder = `輸入你的名字取代「${name}」`;
+              inp.focus();
+            }
+            if (hintEl) hintEl.textContent = `正在認領「${name}」：請輸入你的真實名字並按下方儲存，所有旅伴都會看到！`;
+          } else {
+            if (inp) inp.value = name;
+            if (hintEl) hintEl.textContent = `已選擇「${name}」：直接按下方儲存即可切換身分，或改字後儲存以更名。`;
+          }
+        });
+      });
     }
     document.getElementById("switch-user-btn").addEventListener("click", () => {
-      document.getElementById("user-name-input").value = currentUser;
+      const members = normalizeMembers(cloudState.members);
+      selectedMemberSlotIdx = hasExplicitUser ? members.indexOf(currentUser) : -1;
+      renderUserPresetChips();
+      const inp = document.getElementById("user-name-input");
+      const hintEl = document.getElementById("user-modal-hint");
+      if (hasExplicitUser) {
+        inp.value = currentUser;
+        inp.placeholder = "輸入你的名字或點上方名牌";
+        if (hintEl) hintEl.textContent = `目前身分：「${currentUser}」。可直接改名或點上方名牌切換身分。`;
+      } else {
+        inp.value = "";
+        inp.placeholder = "輸入你的名字或點上方名牌（如：小明）";
+        if (hintEl) hintEl.textContent = "首次設定請輸入你的名字，或點上方「旅伴B / C / D」替換成自己的名字！";
+      }
       userModal.classList.add("open");
     });
-    document.getElementById("user-preset-chips").querySelectorAll(".mini-chip").forEach(c => {
-      c.addEventListener("click", () => { document.getElementById("user-name-input").value = c.dataset.name; });
-    });
-    document.getElementById("save-user-name-btn").addEventListener("click", () => {
+    function commitUserName() {
       const val = document.getElementById("user-name-input").value.trim();
       if (!val) return alert("請輸入名字喔！");
+      const membersBefore = normalizeMembers(cloudState.members);
+      const prevUser = currentUser;
+      const wasExplicit = hasExplicitUser;
+      const slotIdx = selectedMemberSlotIdx;
+      const needCloudUpdate = !membersBefore.includes(val);
+
       currentUser = val;
-      localStorage.setItem("kansai_2027_username", currentUser);
+      hasExplicitUser = true;
+      safeSetStorage("kansai_2027_username", currentUser);
       updateUserBadge();
       userModal.classList.remove("open");
-      if (lockedAttrId) openAttrAccordionItem(lockedAttrId, false, false);
-      if (lockedFoodId) openFoodAccordionItem(lockedFoodId, false, false);
+
+      if (needCloudUpdate) {
+        mutateCloud(st => {
+          claimOrRenameMemberInState(st, val, { slotIdx, prevName: prevUser, explicit: wasExplicit });
+        });
+      }
+      renderUserPresetChips();
+      if (lockedAttrId) {
+        const attrItem = attractions.find(a => a.id === lockedAttrId);
+        if (attrItem) populateAttrDetailBody(attrItem);
+      }
+      if (lockedFoodId) {
+        const openFoodEl = document.querySelector("#food-list-body .acc-item.open");
+        const foodItem = foods.find(f => f.id === lockedFoodId);
+        if (foodItem && openFoodEl) populateFoodDetailBody(foodItem, openFoodEl.dataset.domkey);
+      }
+      if (typeof renderEventsTab === "function") renderEventsTab(false);
+      if (modal.classList.contains("open")) renderModal();
+    }
+    document.getElementById("save-user-name-btn").addEventListener("click", commitUserName);
+    document.getElementById("user-name-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); commitUserName(); }
     });
     ["close-user-modal-btn","cancel-user-modal-btn"].forEach(id => document.getElementById(id).addEventListener("click", () => userModal.classList.remove("open")));
     userModal.addEventListener("click", e => { if (e.target === userModal) userModal.classList.remove("open"); });
@@ -6864,9 +7003,12 @@
       const kind = document.getElementById("add-kind").value;
       const name = document.getElementById("add-name").value.trim();
       if (!name) return alert("請輸入名稱喔！");
+      const prevAuthor = currentUser;
+      const wasExplicitAuthor = hasExplicitUser;
       const author = document.getElementById("add-author").value.trim() || currentUser;
       currentUser = author;
-      localStorage.setItem("kansai_2027_username", currentUser);
+      hasExplicitUser = true;
+      safeSetStorage("kansai_2027_username", currentUser);
       updateUserBadge();
 
       let lat = parseFloat(document.getElementById("add-lat").value);
@@ -6925,6 +7067,9 @@
         st.customSpots.push(spot);
         if (!st.votes) st.votes = {};
         st.votes[newId] = [author];
+        if (!normalizeMembers(st.members).includes(author)) {
+          claimOrRenameMemberInState(st, author, { prevName: prevAuthor, explicit: wasExplicitAuthor });
+        }
       });
 
       // Jump straight to the new item on the active tab!
@@ -8744,6 +8889,7 @@
     // ==================== INIT ====================
     populateAddFormSelects();
     updateUserBadge();
+    renderUserPresetChips();
     rebuildMergedData();
     buildAttrMarkers();
     renderAttrDetail();
